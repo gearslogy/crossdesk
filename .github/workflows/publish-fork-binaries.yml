@@ -39,7 +39,15 @@ jobs:
     runs-on: windows-2022
     env:
       VERSION_NUM: ${{ needs.prepare.outputs.version }}
+      XMAKE_GLOBALDIR: D:\xmake_global
     steps:
+      - name: Cache xmake dependencies
+        uses: actions/cache@v5
+        with:
+          path: D:\xmake_global\.xmake\packages
+          key: Windows-xmake-deps-fork-${{ github.run_id }}
+          restore-keys: Windows-xmake-deps-
+
       - name: Checkout source and submodules
         uses: actions/checkout@v5
         with:
@@ -60,8 +68,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $buildDir = "${GITHUB_WORKSPACE}\build\windows\x64\release"
-          $portableDir = "${GITHUB_WORKSPACE}\portable"
+          $buildDir = "$env:GITHUB_WORKSPACE\build\windows\x64\release"
+          $portableDir = "$env:GITHUB_WORKSPACE\portable"
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           $portableFiles = @(
             @("crossdesk.exe", "CrossDesk.exe"),
@@ -82,8 +90,8 @@ jobs:
             throw "Missing bundled usbmmidd_v2 driver package"
           }
           Copy-Item $driverDir (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
-          Copy-Item "${GITHUB_WORKSPACE}\LICENSE" (Join-Path $portableDir "LICENSE") -Force
-          $archive = "${GITHUB_WORKSPACE}\crossdesk-win-x64-portable-${env:VERSION_NUM}.zip"
+          Copy-Item "$env:GITHUB_WORKSPACE\LICENSE" (Join-Path $portableDir "LICENSE") -Force
+          $archive = "$env:GITHUB_WORKSPACE\crossdesk-win-x64-portable-${env:VERSION_NUM}.zip"
           Compress-Archive -Path "$portableDir\*" -DestinationPath $archive -CompressionLevel Optimal
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
           "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content "$archive.sha256" -Encoding ascii
