@@ -1,0 +1,172 @@
+name: Publish Fork Binaries
+
+on:
+  push:
+    tags:
+      - "fork-v*"
+
+permissions:
+  contents: write
+
+env:
+  XMAKE_MIN_VERSION: "3.1.1"
+
+jobs:
+  prepare:
+    name: Resolve release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      patch: ${{ steps.version.outputs.patch }}
+    steps:
+      - id: version
+        run: |
+          version="${GITHUB_REF_NAME#fork-v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            echo "Invalid fork release tag: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          patch=0
+          if [[ "$version" == *-* ]]; then patch="${version##*-}"; fi
+          {
+            echo "version=$version"
+            echo "patch=$patch"
+          } >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows x64 portable
+    needs: prepare
+    runs-on: windows-2022
+    env:
+      VERSION_NUM: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout source and submodules
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Ensure minimum Xmake version
+        uses: ./.github/actions/ensure-xmake
+        with:
+          minimum-version: ${{ env.XMAKE_MIN_VERSION }}
+
+      - name: Build portable CrossDesk
+        run: |
+          xmake repo -u
+          xmake f -c -p windows -a x64 -m release --CROSSDESK_VERSION=${{ env.VERSION_NUM }} --USE_CUDA=false --CROSSDESK_PORTABLE=true -y
+          xmake b -vy crossdesk
+
+      - name: Package portable archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $buildDir = "${GITHUB_WORKSPACE}\build\windows\x64\release"
+          $portableDir = "${GITHUB_WORKSPACE}\portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          $portableFiles = @(
+            @("crossdesk.exe", "CrossDesk.exe"),
+            @("crossdesk_service.exe", "crossdesk_service.exe"),
+            @("crossdesk_session_helper.exe", "crossdesk_session_helper.exe"),
+            @("crossdesk_privacy_cursor_helper.exe", "crossdesk_privacy_cursor_helper.exe"),
+            @("crossdesk_privacy_window.dll", "crossdesk_privacy_window.dll"),
+            @("slint_cpp.dll", "slint_cpp.dll")
+          )
+          foreach ($file in $portableFiles) {
+            $source = Join-Path $buildDir $file[0]
+            if (!(Test-Path $source)) { throw "Missing portable package file: $source" }
+            Copy-Item $source (Join-Path $portableDir $file[1]) -Force
+          }
+          Copy-Item (Join-Path $buildDir "*.dll") $portableDir -Force
+          $driverDir = Join-Path $buildDir "usbmmidd_v2"
+          if (!(Test-Path (Join-Path $driverDir "deviceinstaller64.exe"))) {
+            throw "Missing bundled usbmmidd_v2 driver package"
+          }
+          Copy-Item $driverDir (Join-Path $portableDir "usbmmidd_v2") -Recurse -Force
+          Copy-Item "${GITHUB_WORKSPACE}\LICENSE" (Join-Path $portableDir "LICENSE") -Force
+          $archive = "${GITHUB_WORKSPACE}\crossdesk-win-x64-portable-${env:VERSION_NUM}.zip"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath $archive -CompressionLevel Optimal
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content "$archive.sha256" -Encoding ascii
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: crossdesk-windows-portable-${{ needs.prepare.outputs.version }}
+          path: |
+            crossdesk-win-x64-portable-*.zip
+            crossdesk-win-x64-portable-*.zip.sha256
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android arm64 APKs
+    needs: prepare
+    uses: ./.github/workflows/build-android.yml
+    with:
+      patch: ${{ needs.prepare.outputs.patch }}
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish Windows and Android Release
+    needs: [prepare, build-windows, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Stage Release assets and checksums
+        env:
+          WINDOWS_VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_VERSION: ${{ needs.build-android.outputs.version }}
+        run: |
+          mkdir -p release
+          cp "artifacts/crossdesk-windows-portable-${WINDOWS_VERSION}/"* release/
+          cp "artifacts/crossdesk-android-arm64-debug-${ANDROID_VERSION}/"* release/
+          cp "artifacts/crossdesk-android-arm64-unsigned-${ANDROID_VERSION}/"* release/
+          (
+            cd release
+            sha256sum *.zip *.apk > SHA256SUMS
+          )
+          ls -lh release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: CrossDesk ${{ needs.prepare.outputs.version }} - Windows TUN Bypass and Android
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          body: |
+            ## Windows x64 便携版 + Android arm64
+
+            基于 `kunkundi/crossdesk` 上游 `mcp` 分支，并包含最近的隐私屏模式更新。
+
+            ### 本 fork 的 Windows 更新
+
+            - 新增 **设置 → 常规 → 网络连接 → 不经过系统代理**：Windows 下将公网信令和 TURN/TCP 绑定到物理网卡，绕过 Clash/VPN 的 TUN 路由；局域网直连保持原路径。
+            - 修复 Windows 中文字体回退，优先使用 Microsoft YaHei UI / Microsoft YaHei。
+            - 支持 Windows 无人值守宿主同步代理绕过设置。
+
+            ### Windows 使用
+
+            1. 解压 `crossdesk-win-x64-portable-*.zip`。
+            2. 运行 `CrossDesk.exe`，保留同目录下的 DLL 和辅助程序。
+            3. 在设置面板的“网络连接”区域向下滚动，即可看到“不经过系统代理”。
+
+            Windows 包为未签名便携构建，SmartScreen 可能提示；本次构建未启用 CUDA（`USE_CUDA=false`）。
+
+            ### Android 使用
+
+            - `crossdesk-android-arm64-debug-*.apk` 已由 CI 调试密钥签名，可直接安装，用于测试。
+            - `crossdesk-android-arm64-unsigned-*.apk` 未签名，需要自己的 Android 发布密钥签名后安装。
+            - 支持 **Android 8.0+、arm64**。Debug 签名与正式版不同，覆盖安装失败时需先卸载已有版本；卸载会清除应用数据。
+            - Windows 的物理网卡代理绕过设置是 Windows 专属功能。
+
+            完整源码和 MiniRTC 子模块可通过本标签递归克隆获取。所有 ZIP/APK 的 SHA-256 见 `SHA256SUMS`。
+          files: release/*
