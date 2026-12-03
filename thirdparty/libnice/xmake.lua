@@ -1,4 +1,5 @@
 package("libnice")
+    local proxy_bypass_header = path.join(os.scriptdir(), "..", "windows_proxy_bypass.h")
     set_kind("library")
     set_homepage("https://libnice.freedesktop.org/")
     set_description("libnice is an implementation of the IETF's Interactive Connectivity Establishment (ICE) standard")
@@ -29,6 +30,7 @@ package("libnice")
         add_frameworks("SystemConfiguration", "CoreFoundation")
     end
     add_configs("relay_ready_revision", {description = "Nominated relay readiness and blocker diagnostics", default = "2", type = "string", readonly = true})
+    add_configs("tun_bypass_revision", {description = "Optional Windows physical-interface binding for TURN/TCP", default = "1", type = "string", readonly = true})
     add_configs("direct_peer_ipv6", {description = "Pinned IPv6 peer and link-local scope", default = true, type = "boolean", readonly = true})
     add_configs("direct_peer", {description = "Pinned LAN peer address boundary", default = true, type = "boolean", readonly = true})
     add_configs("udp_punch_revision", {description = "MiniRTC bounded UDP punch backend", default = "1", type = "string", readonly = true})
@@ -76,6 +78,36 @@ package("libnice")
         if not package:config("include_virtual_interfaces") then
             table.insert(configs,
                 "-Dignored-network-interface-prefix=docker,veth,virbr,vnet,utun,tun,tap,wg,Wintun,WireGuard,Tailscale,tailscale,ZeroTier,zerotier")
+        end
+
+        if package:is_plat("windows") then
+            os.cp(proxy_bypass_header, "socket/windows_proxy_bypass.h")
+            io.replace("socket/tcp-bsd.c", '#include "socket-priv.h"',
+                '#include "socket-priv.h"\n#include "windows_proxy_bypass.h"', {plain = true})
+            io.replace("socket/tcp-bsd.c",
+                "  if (gsock == NULL) {\n    return NULL;\n  }\n\n  gaddr = g_socket_address_new_from_native",
+                [[  if (gsock == NULL) {
+    return NULL;
+  }
+
+#ifdef G_OS_WIN32
+  if (crossdesk_net_bypass_enabled() &&
+      !crossdesk_net_is_local_destination (&name.addr)) {
+    guint if_index = nice_interfaces_get_if_index_by_addr (local_addr);
+    if (crossdesk_net_bind_interface (g_socket_get_fd (gsock),
+            name.storage.ss_family, if_index) != 0) {
+      g_socket_close (gsock, NULL);
+      g_object_unref (gsock);
+      return NULL;
+    }
+  }
+#endif
+
+  gaddr = g_socket_address_new_from_native]],
+                {plain = true})
+            local tcp_bsd = io.readfile("socket/tcp-bsd.c")
+            assert(tcp_bsd:find("crossdesk_net_bind_interface", 1, true),
+                "Failed to patch libnice TURN/TCP physical-interface binding")
         end
 
         if package:is_plat("macosx", "iphoneos") then

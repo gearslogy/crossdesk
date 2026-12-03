@@ -1,4 +1,5 @@
 package("websocketpp")
+    local proxy_bypass_header = path.join(os.scriptdir(), "..", "windows_proxy_bypass.h")
     set_kind("library", {headeronly = true})
     set_homepage("http://www.zaphoyd.com/websocketpp")
     set_description("C++ websocket client/server library")
@@ -14,6 +15,8 @@ package("websocketpp")
         "4e585b02b521e32384275d21507d481e9148d92e8a548380a3695a385181de1b")
     add_configs("tls_diagnostics_revision", {default = "2", type = "string", readonly = true,
         description = "Optional native TLS handshake and shutdown diagnostics"})
+    add_configs("tun_bypass_revision", {default = "2", type = "string", readonly = true,
+        description = "Optional Windows physical-interface binding before TCP connect"})
     -- Use a new package hash so prebuilt images/caches cannot reuse unpatched headers.
     add_configs("cpp20_compat_revision", {default = "1", type = "string", readonly = true,
         description = "C++20-compatible constructor and destructor declarations"})
@@ -29,6 +32,30 @@ package("websocketpp")
     end)
 
     on_install("!wasm", function (package)
+        if package:is_plat("windows") then
+            os.cp(proxy_bypass_header, "websocketpp/transport/asio/windows_proxy_bypass.hpp")
+            io.replace("websocketpp/transport/asio/endpoint.hpp",
+                "#include <websocketpp/transport/asio/connection.hpp>",
+                "#include <websocketpp/transport/asio/connection.hpp>\n#include <websocketpp/transport/asio/windows_proxy_bypass.hpp>",
+                {plain = true})
+            local condition = [[iterator,
+                [tcon](const lib::asio::error_code&,
+                    const lib::asio::ip::tcp::endpoint& endpoint) {
+                  return crossdesk_net_prepare_websocket(
+                      tcon->get_raw_socket(), endpoint);
+                },]]
+            io.replace("websocketpp/transport/asio/endpoint.hpp",
+                "iterator,\n                tcon->get_strand()->wrap(",
+                condition .. "\n                tcon->get_strand()->wrap(",
+                {plain = true})
+            io.replace("websocketpp/transport/asio/endpoint.hpp",
+                "iterator,\n                lib::bind(",
+                condition .. "\n                lib::bind(",
+                {plain = true})
+            local endpoint = io.readfile("websocketpp/transport/asio/endpoint.hpp")
+            assert(endpoint:find("crossdesk_net_prepare_websocket", 1, true),
+                "Failed to patch WebSocket++ physical-interface binding")
+        end
         local configs = {"-DCMAKE_POLICY_DEFAULT_CMP0057=NEW"}
         table.insert(configs, "-DCMAKE_BUILD_TYPE=" .. (package:debug() and "Debug" or "Release"))
         table.insert(configs, "-DBUILD_SHARED_LIBS=" .. (package:config("shared") and "ON" or "OFF"))
