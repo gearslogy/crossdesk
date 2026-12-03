@@ -340,8 +340,10 @@ void GuiApplication::TickLocalHost() {
         } else if (op == "config") {
           const auto previous = config_center_->ExportSharedHostConfig();
           const auto server = ServerSettings(*config_center_);
+          const bool bypass = config_center_->IsBypassSystemProxy();
           bool ok = config_center_->ApplySharedHostConfig(message.at("config")) == 0;
-          const bool reconnect = server != ServerSettings(*config_center_);
+          const bool reconnect = server != ServerSettings(*config_center_) ||
+              bypass != config_center_->IsBypassSystemProxy();
           if (ok && reconnect && HasActiveSession()) {
             config_center_->ApplySharedHostConfig(previous);
             ok = false;

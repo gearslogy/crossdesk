@@ -181,7 +181,7 @@ export component SettingsHintToggleRow inherits TouchArea {
     changed has-hover => { self.update-hint(); }
     pointer-event(event) => { self.update-hint(); }
     SettingsToggleRow {
-        width: parent.width; label: root.label; divider: root.divider;
+        width: parent.width; label: root.label; divider: root.divider; enabled: root.enabled;
         checked <=> root.checked;
     }
 }

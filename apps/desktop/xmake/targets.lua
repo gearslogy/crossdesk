@@ -255,6 +255,15 @@ function setup_targets()
             add_syslinks("user32")
     end
 
+    if is_os("windows") then
+        target("windows_proxy_bypass_test")
+            set_kind("binary")
+            set_default(false)
+            add_includedirs("deps/submodules/minirtc/thirdparty")
+            add_files("apps/desktop/tests/windows_proxy_bypass_test.cpp")
+            add_syslinks("Ws2_32", "Iphlpapi")
+    end
+
     if is_os("macosx") then
         target("macos_keyboard_tap_state_test")
             set_kind("binary")
@@ -298,6 +307,10 @@ function setup_targets()
         add_deps("crossdesk_ui")
         add_includedirs("apps/desktop/src/gui", "apps/desktop/src/gui/assets/fonts",
             "apps/desktop/src/gui/assets/localization")
+        if is_os("windows") then
+            add_includedirs("apps/desktop/src")
+            add_files("apps/desktop/src/platform/windows/gui/slint_backend.cpp")
+        end
         add_files("apps/desktop/tests/slint_ui_smoke_test.cpp")
         add_rules("crossdesk.slint_runtime")
 

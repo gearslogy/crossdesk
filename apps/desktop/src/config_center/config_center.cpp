@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -37,6 +38,15 @@ struct ConfigCenter::IniStorage : CSimpleIniA {
 };
 
 namespace {
+
+void ApplyBypassSystemProxy(bool enabled) {
+#ifdef _WIN32
+  _putenv(enabled ? "CROSSDESK_BYPASS_SYSTEM_PROXY=1"
+                  : "CROSSDESK_BYPASS_SYSTEM_PROXY=0");
+#else
+  (void)enabled;
+#endif
+}
 
 std::optional<ConfigCenter::VIDEO_ENCODE_FORMAT> VideoFormatFromSetting(long value) {
   using Format = ConfigCenter::VIDEO_ENCODE_FORMAT;
@@ -115,6 +125,7 @@ std::vector<ConfigCenter::StartingBitrateCorrection> ConfigCenter::TakeInvalidSt
 
 int ConfigCenter::Load(LoadMode mode) {
   ini_->invalid_start_bitrates.clear();
+  ApplyBypassSystemProxy(bypass_system_proxy_.load());
   SI_Error rc = ini_->LoadFile(config_path_.c_str());
   if (rc < 0) {
     std::error_code error;
@@ -221,6 +232,9 @@ int ConfigCenter::Load(LoadMode mode) {
       persist_config_migration = true;
     }
   }
+  bypass_system_proxy_.store(
+      ini_->GetBoolValue(section_, "bypass_system_proxy", false));
+  ApplyBypassSystemProxy(bypass_system_proxy_.load());
   enable_self_hosted_ =
       ini_->GetBoolValue(section_, "enable_self_hosted", enable_self_hosted_);
 
@@ -377,6 +391,7 @@ int ConfigCenter::Save() {
   ini_->SetLongValue(section_, "video_encode_format",
                     static_cast<long>(video_encode_format_));
   ini_->SetLongValue(section_, "turn_mode", static_cast<long>(turn_mode_));
+  ini_->SetBoolValue(section_, "bypass_system_proxy", bypass_system_proxy_.load());
   ini_->SetLongValue(section_, "direct_start_bitrate_bps", direct_start_bitrate_bps_);
   ini_->SetLongValue(section_, "relay_start_bitrate_bps", relay_start_bitrate_bps_);
   ini_->SetBoolValue(section_, "disable_receiver_padding_probing",
@@ -439,6 +454,7 @@ std::string ConfigCenter::ExportSharedHostConfig(std::optional<bool> ip_only) co
   host.SetValue(section_, "signal_server_host", signal_server_host_.c_str());
   host.SetLongValue(section_, "signal_server_port", signal_server_port_);
   host.SetLongValue(section_, "turn_mode", static_cast<long>(turn_mode_));
+  host.SetBoolValue(section_, "bypass_system_proxy", bypass_system_proxy_.load());
   host.SetLongValue(section_, "direct_start_bitrate_bps", direct_start_bitrate_bps_);
   host.SetLongValue(section_, "relay_start_bitrate_bps", relay_start_bitrate_bps_);
   host.SetBoolValue(section_, "disable_receiver_padding_probing",
@@ -474,6 +490,7 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
   const std::string server = host.GetValue(section_, "signal_server_host", "");
   const long port = host.GetLongValue(section_, "signal_server_port", 0);
   const long turn = host.GetLongValue(section_, "turn_mode", static_cast<long>(turn_mode_));
+  const bool bypass_system_proxy = host.GetBoolValue(section_, "bypass_system_proxy", false);
   const bool realtime_rc = host.GetBoolValue(section_, "desktop_realtime_rate_control",
       host.GetBoolValue(section_, "nvenc_single_pass", desktop_realtime_rate_control_.load()));
   const auto format = VideoFormatFromSetting(host.GetLongValue(
@@ -494,7 +511,9 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
   if (StoreValues({{"ip_direct_only", ip_only ? "true" : "false"},
                    {"enable_self_hosted", self_hosted ? "true" : "false"},
                    {"signal_server_host", server}, {"signal_server_port", std::to_string(port)},
-                   {"turn_mode", std::to_string(turn)}, {"video_encode_format", std::to_string(static_cast<int>(*format))},
+                   {"turn_mode", std::to_string(turn)},
+                   {"bypass_system_proxy", bypass_system_proxy ? "true" : "false"},
+                   {"video_encode_format", std::to_string(static_cast<int>(*format))},
                    {"desktop_realtime_rate_control", realtime_rc ? "true" : "false"},
                    {"direct_start_bitrate_bps", std::to_string(direct_bps)},
                    {"relay_start_bitrate_bps", std::to_string(relay_bps)},
@@ -510,6 +529,8 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
   signal_server_host_ = server;
   signal_server_port_ = static_cast<int>(port);
   turn_mode_ = static_cast<TURN_MODE>(turn);
+  bypass_system_proxy_.store(bypass_system_proxy);
+  ApplyBypassSystemProxy(bypass_system_proxy);
   direct_start_bitrate_bps_ = direct_bps;
   relay_start_bitrate_bps_ = relay_bps;
   disable_receiver_padding_probing_ = disable_receiver_padding_probing;
@@ -604,6 +625,23 @@ int ConfigCenter::SetForceRelay(bool force_relay) {
   // Use TURN/UDP by default, preserving an explicitly configured TCP relay.
   return SetTurnMode(turn_mode_ == TURN_MODE::FORCE_TCP ? TURN_MODE::FORCE_TCP
                                                      : TURN_MODE::FORCE_UDP);
+}
+
+int ConfigCenter::SetBypassSystemProxy(bool enabled) {
+#ifndef _WIN32
+  (void)enabled;
+  return -1;
+#else
+  if (bypass_system_proxy_.load() == enabled) {
+    ApplyBypassSystemProxy(enabled);
+    return 0;
+  }
+  if (StoreValues({{"bypass_system_proxy", enabled ? "true" : "false"}}) != 0)
+    return -1;
+  bypass_system_proxy_.store(enabled);
+  ApplyBypassSystemProxy(enabled);
+  return 0;
+#endif
 }
 
 int ConfigCenter::SetServerHost(const std::string& host) {

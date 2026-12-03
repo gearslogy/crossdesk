@@ -154,6 +154,8 @@ export global UiStrings {
     in-out property <string> pause-video-when-minimized: "Pause video when minimized";
     in-out property <string> pause-video-when-minimized-hint: "Pause video reception when the control window is minimized to reduce local decoding resource usage.";
     in-out property <string> force-relay: "Force relay";
+    in-out property <string> bypass-system-proxy: "Bypass system proxy";
+    in-out property <string> bypass-system-proxy-hint: "Bind public signaling and WebRTC traffic to a physical network adapter to bypass Clash/VPN TUN routing. LAN direct connections are unaffected.";
     in-out property <string> self-hosted: "Self-hosted server";
     in-out property <string> autostart: "Start with system";
     in-out property <string> daemon: "Run in background";
@@ -913,6 +915,8 @@ export component MainWindow inherits Window {
     in-out property <bool> lan-listen-all-draft: true;
     in property <string> settings-save-error;
     in-out property <bool> force-relay-enabled: false;
+    in property <bool> bypass-system-proxy-available: false;
+    in-out property <bool> bypass-system-proxy: false;
     in-out property <bool> self-hosted-enabled: false;
     in-out property <bool> autostart-enabled: false;
     in property <bool> autostart-available: true;
@@ -3463,7 +3467,8 @@ export component MainWindow inherits Window {
                             }
                         }
                         SettingsGroup {
-                            title: GalleryStrings.texts[116]; rows: 5 + ((root.ip-only-draft || !root.can-change-ip-only) ? 2 : 0);
+                            title: GalleryStrings.texts[116]; rows: 5 + (root.bypass-system-proxy-available ? 1 : 0)
+                                + ((root.ip-only-draft || !root.can-change-ip-only) ? 2 : 0);
                             SettingsToggleRow {
                                 label: GalleryStrings.texts[117];
                                 checked <=> root.ip-direct-enabled-draft;
@@ -3489,6 +3494,14 @@ export component MainWindow inherits Window {
                                 label: GalleryStrings.texts[206];
                                 checked <=> root.lan-listen-all-draft;
                                 enabled: root.ip-direct-enabled-draft;
+                            }
+                            if root.bypass-system-proxy-available: SettingsHintToggleRow {
+                                label: UiStrings.bypass-system-proxy;
+                                checked <=> root.bypass-system-proxy;
+                                enabled: !root.settings-session-active && !root.ip-only-draft;
+                                hover-changed(show, px, py) => {
+                                    root.update-toggle-hint(UiStrings.bypass-system-proxy-hint, show, px, py);
+                                }
                             }
                             SettingsToggleRow { label: UiStrings.force-relay; checked <=> root.force-relay-enabled; enabled: !root.settings-session-active && !root.ip-only-draft; }
                             SettingsToggleRow {

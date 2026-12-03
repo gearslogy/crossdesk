@@ -158,6 +158,8 @@ inline int ApplyMainWindowStrings(
   strings.set_pause_video_when_minimized_hint(
       Text(localization::pause_video_when_minimized_hint[language]));
   strings.set_force_relay(Text(localization::force_relay[language]));
+  strings.set_bypass_system_proxy(Text(localization::bypass_system_proxy[language]));
+  strings.set_bypass_system_proxy_hint(Text(localization::bypass_system_proxy_hint[language]));
   strings.set_self_hosted(
       Text(localization::self_hosted_server_config[language]));
   strings.set_autostart(Text(localization::enable_autostart[language]));

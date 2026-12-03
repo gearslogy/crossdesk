@@ -4,6 +4,9 @@
 #include "features/gallery/gallery_window_state.h"
 #include "ui/release_notes_text.h"
 #include "ui/ui_localization.h"
+#ifdef _WIN32
+#include "platform/windows/gui/slint_backend.h"
+#endif
 
 #include <slint-platform.h>
 
@@ -221,6 +224,8 @@ void ConfigureMainCapturePage(
 #if _WIN32
   window->set_custom_titlebar(false);
   window->set_wayland_titlebar(false);
+  window->set_bypass_system_proxy_available(true);
+  window->set_bypass_system_proxy(true);
 #if CROSSDESK_PORTABLE
   window->set_portable_service_settings_visible(true);
 #endif
@@ -938,6 +943,10 @@ int main() {
   auto window = crossdesk::ui::MainWindow::create();
   auto stream = crossdesk::ui::StreamWindow::create();
   auto server = crossdesk::ui::ServerWindow::create();
+#ifdef _WIN32
+  crossdesk::ConfigureWindowsSlintFontFallback(
+      crossdesk::localization::GetSupportedLanguages()[capture_options.language].code);
+#endif
   if (!RegisterFontAwesome(window->window()) ||
       !RegisterFontAwesome(stream->window()) ||
       !RegisterFontAwesome(server->window())) {
@@ -951,6 +960,10 @@ int main() {
   window->set_wayland_titlebar(true);
   window->set_settings_session_active(true);
   window->set_portable_service_settings_visible(true);
+#ifdef _WIN32
+  window->set_bypass_system_proxy_available(true);
+  window->set_bypass_system_proxy(true);
+#endif
   assert(std::string(window->get_local_id()) == "123 456 789");
   assert(window->get_connection_dialog_open());
   assert(window->get_connection_password_required());
@@ -958,6 +971,10 @@ int main() {
   assert(window->get_wayland_titlebar());
   assert(window->get_settings_session_active());
   assert(window->get_portable_service_settings_visible());
+#ifdef _WIN32
+  assert(window->get_bypass_system_proxy_available());
+  assert(window->get_bypass_system_proxy());
+#endif
   if (const char *snapshot_path =
           std::getenv("CROSSDESK_MAIN_UI_SNAPSHOT")) {
     window->show();

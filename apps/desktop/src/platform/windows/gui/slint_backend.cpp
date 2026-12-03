@@ -90,7 +90,7 @@ void ConfigureWindowsSlintFontFallback(std::string_view locale) {
   if (GetEnvironmentVariableW(L"SLINT_FONT_PATH", nullptr, 0) > 0) return;
 
   if (locale == "zh-CN") {
-    slint::set_extra_font_fallback({"Microsoft YaHei", "DengXian", "Noto Sans CJK SC",
+    slint::set_extra_font_fallback({"Microsoft YaHei UI", "Microsoft YaHei", "DengXian",
                                     "Source Han Sans SC", "SimHei", "SimSun", "Microsoft JhengHei"});
   } else if (locale == "zh-Hant") {
     slint::set_extra_font_fallback({"Microsoft JhengHei", "Noto Sans CJK TC", "Source Han Sans TC",

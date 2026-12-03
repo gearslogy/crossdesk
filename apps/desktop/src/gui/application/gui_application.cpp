@@ -1576,6 +1576,12 @@ void GuiApplication::InitializeUi() {
   slint::set_xdg_app_id("crossdesk");
 #endif
   ui_ = std::make_unique<SlintUi>();
+#if _WIN32
+  const int ui_language =
+      localization::detail::ClampLanguageIndex(localization_language_index_);
+  ConfigureWindowsSlintFontFallback(
+      localization::GetSupportedLanguages()[ui_language].code);
+#endif
 #if defined(__linux__) && !defined(__OHOS__)
   // Headless sessions already report the corrections in the log.
   if (!HeadlessConsole::Instance().active() && !std::getenv("CROSSDESK_HEADLESS_ACTIVE"))
@@ -1860,6 +1866,10 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
         main->global<ui::LanStrings>().invoke_error_message(UiText(error.what())));
   }
   main->set_force_relay_enabled(config_center_->IsForceRelay());
+#ifdef _WIN32
+  main->set_bypass_system_proxy_available(true);
+  main->set_bypass_system_proxy(config_center_->IsBypassSystemProxy());
+#endif
   main->set_self_hosted_enabled(enable_self_hosted_);
 #ifdef _WIN32
   // The machine setting can also be changed by the CLI or another admin.
@@ -5440,11 +5450,14 @@ bool GuiApplication::SaveSettingsFromUi(bool gallery_window) {
   if (ui_->Window(gallery_window)->get_receive_folder_pending()) return false;
 #endif
   const auto previous_server = GetSignalServerSettings(*config_center_);
+  const bool previous_bypass = config_center_->IsBypassSystemProxy();
   const bool saved = PersistSettingsFromUi(gallery_window);
   const bool server_changed = previous_server != GetSignalServerSettings(*config_center_);
-  // Individual settings are committed separately. Even if a later setter
-  // fails, the saved endpoint and preview preference already apply.
-  if (saved || server_changed) ApplySettingsFromConfig(server_changed);
+  const bool bypass_changed = previous_bypass != config_center_->IsBypassSystemProxy();
+  // Individual settings are committed separately. Apply committed connection
+  // changes even when a later setter fails.
+  if (saved || server_changed || bypass_changed)
+    ApplySettingsFromConfig(server_changed || bypass_changed);
   else settings_.ApplyPreviewPreference();
   if (saved) {
     ResetSettingsUi(gallery_window);
@@ -5668,6 +5681,15 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
         localization::Literal("无法保存 IP 连接设置，请重试。", localization_language_index_)));
     return false;
   }
+#ifdef _WIN32
+  if (config_center_->SetBypassSystemProxy(main->get_bypass_system_proxy()) != 0) {
+    if (wall_changed && !previous_wall.Save(shared_wall_path))
+      LOG_ERROR("Failed to restore DeskHub settings after proxy bypass save failure");
+    main->set_settings_save_error(UiText(
+        localization::Literal("保存失败，请重试", localization_language_index_)));
+    return false;
+  }
+#endif
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   if (config_center_->SetLockOnDisconnect(main->get_lock_on_disconnect_enabled()) != 0) {
     if (wall_changed && !previous_wall.Save(shared_wall_path))
