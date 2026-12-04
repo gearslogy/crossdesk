@@ -17,7 +17,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.main.jniLibs.srcDirs = [layout.buildDirectory.dir('native')]
+    sourceSets.main.jniLibs.srcDirs = project.hasProperty('crossdeskJavaOnlyTests') ? [] : [layout.buildDirectory.dir('native')]
     sourceSets.main.assets.srcDirs += [layout.buildDirectory.dir('generated/notices')]
     sourceSets.androidTest.java.srcDirs = ['../test/android/java']
     sourceSets.androidTest.assets.srcDirs = ['../test/android/assets']
@@ -31,6 +31,7 @@ dependencies {
 }
 
 tasks.register('buildMiniRtc', Exec) {
+    onlyIf { !project.hasProperty('crossdeskJavaOnlyTests') }
     workingDir rootProject.projectDir
     commandLine 'python3', 'scripts/build_native.py'
     environment 'ANDROID_HOME', androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath

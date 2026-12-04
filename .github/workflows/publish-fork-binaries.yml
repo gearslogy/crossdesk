@@ -175,7 +175,7 @@ jobs:
             - `crossdesk-android-arm64-debug-*.apk` 已由 CI 调试密钥签名，可直接安装，用于测试。
             - `crossdesk-android-arm64-unsigned-*.apk` 未签名，需要自己的 Android 发布密钥签名后安装。
             - **设置 → 网络连接 → 不经过系统代理**：将应用绑定到底层 Wi-Fi 或蜂窝网络，绕过 Clash/VPN；设置会保存，网络不可用时显示等待状态。
-            - 发布前在 arm64 Android 模拟器上执行网络绑定及现有 instrumentation 测试。
+            - 发布前在 Android 模拟器上执行网络绑定、设置页持久化及候选网络测试。
             - 支持 **Android 8.0+、arm64**。Debug 签名与正式版不同，覆盖安装失败时需先卸载已有版本；卸载会清除应用数据。
 
             完整源码和 MiniRTC 子模块可通过本标签递归克隆获取。所有 ZIP/APK 的 SHA-256 见 `SHA256SUMS`。

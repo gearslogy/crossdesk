@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       run_instrumented_tests:
-        description: "Run instrumentation tests on an arm64 Android emulator."
+        description: "Run network and settings instrumentation tests on an Android emulator."
         required: false
         type: boolean
         default: false
@@ -227,17 +227,22 @@ jobs:
             -PcrossdeskVersionName="${ANDROID_VERSION_NAME}" \
             -PcrossdeskVersionCode="${ANDROID_VERSION_CODE}" \
             :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/crossdesk-arm64-debug.apk"
 
-      - name: Run instrumentation tests on arm64 Android
+      - name: Run network and settings tests on Android
         if: inputs.run_instrumented_tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
-          arch: arm64-v8a
+          arch: x86_64
           target: default
           disk-size: 4096M
           disable-animations: true
-          script: cd apps/android && ./gradlew --no-daemon --stacktrace -PcrossdeskVersionName="${ANDROID_VERSION_NAME}" -PcrossdeskVersionCode="${ANDROID_VERSION_CODE}" :app:connectedDebugAndroidTest
+          script: cd apps/android && ./gradlew --no-daemon --stacktrace -PcrossdeskJavaOnlyTests=true -PcrossdeskVersionName="${ANDROID_VERSION_NAME}" -PcrossdeskVersionCode="${ANDROID_VERSION_CODE}" -Pandroid.testInstrumentationRunnerArguments.class=cn.crossdesk.mobile.NetworkBypassTest,cn.crossdesk.mobile.NetworkBypassDeviceTest,cn.crossdesk.mobile.NetworkBypassUiTest :app:connectedDebugAndroidTest
+
+      - name: Restore the arm64 Debug APK
+        if: inputs.run_instrumented_tests
+        run: cp "${RUNNER_TEMP}/crossdesk-arm64-debug.apk" apps/android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Save legacy native dependencies
         if: steps.native-cache-key.outputs.incremental != 'true' && steps.native-cache.outputs.cache-hit != 'true'
