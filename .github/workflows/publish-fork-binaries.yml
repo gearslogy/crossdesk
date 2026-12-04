@@ -154,7 +154,14 @@ jobs:
           body: |
             ## Windows x64 便携版 + Android arm64
 
-            基于 `kunkundi/crossdesk` 上游 `mcp` 分支，并包含最近的隐私屏模式更新。
+            基于 `kunkundi/crossdesk` 上游 `dev` 分支，并包含本 fork 的隐私屏和网络绕过更新。
+
+            ### 本次同步的上游更新
+
+            - 新增远程光标显示、相对鼠标模式和仅查看模式，改善游戏与远程输入体验。
+            - 支持拖放文件传输、全局剪贴板同步开关及文件传输进度汇总。
+            - 改进 Android 双指滚动、捏合缩放、边缘拖动和输入设备切换。
+            - 包含 Windows 捕获、键盘、卸载程序及 macOS 键盘和光标处理修复。
 
             ### 本 fork 的 Windows 更新
 
