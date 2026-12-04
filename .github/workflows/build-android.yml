@@ -229,15 +229,25 @@ jobs:
             :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
           cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/crossdesk-arm64-debug.apk"
 
+      - name: Enable KVM for Android emulator
+        if: inputs.run_instrumented_tests
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
       - name: Run network and settings tests on Android
         if: inputs.run_instrumented_tests
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: yes
         with:
           api-level: 29
           arch: x86_64
           target: default
           disk-size: 4096M
           disable-animations: true
+          disable-linux-hw-accel: false
           script: cd apps/android && ./gradlew --no-daemon --stacktrace -PcrossdeskJavaOnlyTests=true -PcrossdeskVersionName="${ANDROID_VERSION_NAME}" -PcrossdeskVersionCode="${ANDROID_VERSION_CODE}" -Pandroid.testInstrumentationRunnerArguments.class=cn.crossdesk.mobile.NetworkBypassTest,cn.crossdesk.mobile.NetworkBypassDeviceTest,cn.crossdesk.mobile.NetworkBypassUiTest :app:connectedDebugAndroidTest
 
       - name: Restore the arm64 Debug APK
