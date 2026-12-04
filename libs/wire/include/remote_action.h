@@ -40,6 +40,7 @@ enum ControlType {
   touch_frame = 17,
   microphone_request = 18,
   microphone_status = 19,
+  cursor_image = 20,
 };
 
 enum class MicrophoneState { off, ready, busy, unavailable };
@@ -146,6 +147,20 @@ struct CursorState {
   // embedded pointer from a hidden pointer and an unavailable sample.
   CursorRenderMode render_mode;
   CursorHiddenReason hidden_reason;
+  uint64_t image_id;  // Zero selects the semantic cursor.
+};
+
+inline constexpr uint32_t kMaxCursorImageEdge = 256;
+inline constexpr std::size_t kMaxCursorImageBase64 = 64 * 1024;
+
+struct CursorImage {
+  uint64_t image_id = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  int32_t hotspot_x = 0;
+  int32_t hotspot_y = 0;
+  float scale_factor = 1.0f;
+  std::string data;  // Base64-encoded PNG.
 };
 
 enum class HostPlatform { Unknown, Windows, MacOS, Linux, IOS, Android, HarmonyOS };
@@ -175,6 +190,7 @@ struct HostInfo {
   bool supports_text_input;
   bool supports_relative_mouse;
   bool supports_native_touch;
+  bool uses_wayland_pointer;  // True only when the active mouse controller uses the Wayland portal.
   bool supports_deskhub_preview;
   bool supports_deskhub_resolution;
   bool supports_deskhub_fps15;
@@ -183,6 +199,8 @@ struct HostInfo {
   bool supports_file_browser;
   bool supports_file_clipboard;
   int file_clipboard_version;
+  // A controller advertises this after its cursor receiver is ready.
+  bool supports_cursor_image;
 };
 
 struct ServiceStatus {
@@ -223,6 +241,7 @@ struct VideoSettings {
 
 struct VideoCodecStatus {
   char encoder[128];
+  char hevc_timeout_stream[128];
 };
 
 inline bool ValidVideoSettings(const VideoSettings& settings) {
@@ -257,6 +276,7 @@ struct RemoteAction {
 
   // Committed UTF-8 text. Kept outside the POD union for automatic ownership.
   std::string text;
+  CursorImage cursor_bitmap;
   // Changed contacts in one sampling frame. An empty frame cancels the gesture.
   std::vector<TouchContact> contacts;
   int touch_display = 0;

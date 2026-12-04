@@ -20,11 +20,6 @@ function setup_targets()
         "CROSSDESK_VERSION_NUMERIC=" .. table.concat(version_parts, ","))
 
     local function copy_slint_runtime(target)
-        if not target:is_plat("windows", "linux") and
-            not (target:is_plat("macosx") and target:name() == "crossdesk") then
-            return
-        end
-
         local slint = target:pkg("slint")
         if not slint and target:dep("gui") then
             slint = target:dep("gui"):pkg("slint")
@@ -36,14 +31,11 @@ function setup_targets()
             local library = target:is_plat("macosx") and "libslint_cpp.dylib" or "libslint_cpp.so"
             local runtime = path.join(runtime_dir, library)
             assert(os.isfile(runtime), "Slint runtime not found: " .. runtime)
-            if target:is_plat("macosx") then
-                -- Replace the inode so macOS also picks up the rebuilt dylib's code signature.
-                local staged = path.join(target:targetdir(), path.filename(os.tmpfile()))
-                os.cp(runtime, staged)
-                os.mv(staged, path.join(target:targetdir(), library))
-            else
-                os.cp(runtime, target:targetdir())
-            end
+            -- Replace atomically for concurrent linkers and macOS code signing.
+            os.mkdir(target:targetdir())
+            local staged = path.join(target:targetdir(), path.filename(os.tmpfile()))
+            os.cp(runtime, staged)
+            os.mv(staged, path.join(target:targetdir(), library))
             return
         end
         local runtime_dll = path.join(runtime_dir, "slint_cpp.dll")
@@ -60,9 +52,14 @@ function setup_targets()
         os.cp(runtime_dll, target:targetdir())
     end
 
-    -- Keep runtime deployment independent of each target's after_build callback.
     rule("crossdesk.slint_runtime")
-        after_build(copy_slint_runtime)
+        if is_plat("linux", "macosx") then
+            -- The linker may search the output directory before the package.
+            -- Stage the selected runtime before it can resolve an older copy.
+            before_link(copy_slint_runtime)
+        elseif is_plat("windows") then
+            after_build(copy_slint_runtime)
+        end
     rule_end()
 
     -- Amyuni usbmmidd_v2 virtual display driver for headless Windows hosts.
@@ -73,7 +70,8 @@ function setup_targets()
             return
         end
         local source = path.join(os.projectdir(), "apps/desktop/resources/windows/usbmmidd_v2")
-        assert(os.isfile(path.join(source, "deviceinstaller64.exe")),
+        assert(os.isfile(path.join(source, "deviceinstaller64.exe")) and
+            os.isfile(path.join(source, "deviceinstaller.exe")),
             "usbmmidd_v2 driver package not found: " .. source)
         local destination = path.join(target:targetdir(), "usbmmidd_v2")
         os.tryrm(destination)
@@ -114,12 +112,14 @@ function setup_targets()
         if is_os("windows") then
             add_files("apps/desktop/src/platform/windows/system_info.cpp",
                 "apps/desktop/src/platform/windows/screen_lock.cpp",
-                "apps/desktop/src/platform/windows/desktop_automation.cpp")
-            add_syslinks("Advapi32", "Wtsapi32", "Ole32", "OleAut32", "Uiautomationcore", {public = true})
+                "apps/desktop/src/platform/windows/desktop_automation.cpp",
+                "apps/desktop/src/platform/windows/drop_directory.cpp")
+            add_syslinks("Advapi32", "Wtsapi32", "Ole32", "OleAut32", "Uiautomationcore", "Shell32", "Uuid", {public = true})
         elseif is_os("macosx") then
             add_files("apps/desktop/src/platform/macos/system_info.cpp",
                 "apps/desktop/src/platform/macos/screen_lock.cpp",
                 "apps/desktop/src/platform/macos/desktop_automation.mm")
+            add_files("apps/desktop/src/platform/macos/drop_directory.mm", {mxxflags = "-fobjc-arc"})
             add_frameworks("AppKit", "ApplicationServices", {public = true})
         elseif is_os("linux") then
             add_files("apps/desktop/src/platform/linux/system_info.cpp",
@@ -191,7 +191,7 @@ function setup_targets()
         set_kind("binary")
         set_default(false)
         add_deps("crossdesk_wire")
-        add_includedirs("apps/desktop/src/common",
+        add_includedirs("apps/desktop/src/common", "apps/desktop/src/gui",
             "apps/desktop/src/gui/runtime")
         add_files("apps/desktop/tests/cursor_position_test.cpp")
 
@@ -440,7 +440,7 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer",
                 "apps/desktop/src/platform/windows/service",
                 "apps/desktop/src/platform/windows/virtual_display")
-            add_syslinks("Setupapi", "RuntimeObject", {public = true})
+            add_syslinks("Setupapi", "RuntimeObject", "PowrProf", {public = true})
         elseif is_os("macosx") then
             add_deps("privacy")
             add_mxxflags("-fobjc-arc")
@@ -777,6 +777,7 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/gui/window_icons.cpp",
                 "apps/desktop/src/platform/windows/gui/window_fullscreen_shortcut.cpp",
                 "apps/desktop/src/platform/windows/gui/window_taskbar.cpp",
+                "apps/desktop/src/platform/windows/gui/native_cursor_win.cpp",
                 "apps/desktop/src/platform/windows/gui/session_end_observer.cpp",
                 "apps/desktop/src/platform/windows/gui/slint_renderer_probe.cpp",
                 "apps/desktop/src/platform/common/gui/opengl_video_renderer.cpp",
@@ -794,10 +795,12 @@ function setup_targets()
                 {rule = "utils.bin2c", nozeroend = true})
             add_files("apps/desktop/src/platform/macos/gui/runtime/*.mm",
                 "apps/desktop/src/platform/macos/gui/tray/*.mm",
-                "apps/desktop/src/platform/macos/gui/window_drag_mac.mm",
                 "apps/desktop/src/platform/macos/gui/metal_video_renderer.mm",
                 "apps/desktop/src/platform/macos/gui/video_frame_scheduler.mm",
                 "apps/desktop/src/platform/macos/gui/video_renderer_factory_metal.mm")
+            add_files("apps/desktop/src/platform/macos/gui/window_drag_mac.mm",
+                "apps/desktop/src/platform/macos/gui/native_cursor_mac.mm")
+            add_mxxflags("-fobjc-arc")
             add_frameworks("Security", "UniformTypeIdentifiers", {public = true})
             add_includedirs("apps/desktop/src/platform/macos/gui",
                 "apps/desktop/src/platform/macos/gui/tray")

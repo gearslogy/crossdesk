@@ -16,6 +16,7 @@
 #include "platform.h"
 #include "rd_log.h"
 #include "runtime/gui_runtime.h"
+#include "runtime/privacy_session_policy.h"
 #include "speaker_capturer_factory.h"
 #if defined(__linux__) && !defined(__OHOS__)
 #include "platform/linux/screen_capturer/screen_capturer_linux.h"
@@ -30,7 +31,7 @@ namespace crossdesk {
 namespace {
 
 constexpr auto kFrameDeadlineTolerance = std::chrono::milliseconds(1);
-#if defined(_WIN32) || defined(__OHOS__)
+#if defined(_WIN32) || defined(__OHOS__) || defined(__APPLE__)
 constexpr auto kKeyboardCaptureRetryDelay = std::chrono::seconds(1);
 #endif
 
@@ -174,6 +175,7 @@ int SessionDeviceManager::InitializeScreenCapturer() {
   screen_capturer_->SetPrivacyController(&owner_.privacy_);
 #ifdef _WIN32
   if (auto windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_)) {
+    windows->EnableWebCursorFrames();
     windows->SetUnattendedHost(owner_.unattended_host_);
     windows->SetNativeCursorPolicy(owner_.host_cursor_default_, owner_.host_cursor_preference_);
   }
@@ -253,12 +255,27 @@ int SessionDeviceManager::InitializeScreenCapturer() {
         frame.native_frame = native_frame;
         const auto send_started = std::chrono::steady_clock::now();
         uint64_t send_errors = 0;
+#ifdef _WIN32
+        std::optional<MiniRtcVideoFrame> web_frame;
+        bool web_frame_ready = false;
+#endif
         for (const std::string &remote_id : connected_remote_ids) {
           if (owner_.managed_host_frontend_ && remote_id.rfind("lan/", 0) != 0) continue;
           // Warm/shared capture may already be running for another controller.
           const bool send_frame = owner_.DisplayResolutionsReadyForCapture(remote_id) &&
               owner_.preview_subscriptions_.ShouldSend(remote_id, now_time, stream_id);
           if (!send_frame && !request_keyframe) continue;
+          auto* output = &frame;
+#ifdef _WIN32
+          if (send_frame && PrivacySessionPolicy::IsWebController(remote_id)) {
+            if (!web_frame) {
+              web_frame = frame;
+              auto* windows = static_cast<ScreenCapturerWin*>(screen_capturer_);
+              web_frame_ready = windows->PrepareWebCursorFrame(stream_id, *web_frame);
+            }
+            if (web_frame_ready) output = &*web_frame;
+          }
+#endif
           if (owner_.WithController(
                   remote_id, [&](MiniRtcPeerPtr* peer, const std::string& wire) {
                     // MiniRTC retains the request until it admits a frame,
@@ -266,9 +283,9 @@ int SessionDeviceManager::InitializeScreenCapturer() {
                     if (request_keyframe)
                       MiniRtcRequestVideoKeyFrame(peer, stream_id.c_str());
                     if (!send_frame) return 0;
-                    frame.captured_timestamp = MiniRtcGetSystemTimeMicros(peer);
-                    return PeerSendVideoFrameToPeer(peer, &frame, stream_id.c_str(),
-                                                wire.data(), wire.size());
+                    output->captured_timestamp = MiniRtcGetSystemTimeMicros(peer);
+                    return PeerSendVideoFrameToPeer(peer, output, stream_id.c_str(),
+                                                    wire.data(), wire.size());
                   }) != 0)
             ++send_errors;
         }
@@ -316,7 +333,7 @@ bool SessionDeviceManager::ShouldCaptureCursor() const {
   return std::any_of(owner_.connection_status_.begin(),
                      owner_.connection_status_.end(), [](const auto& entry) {
     return entry.second == MiniRtcConnectionStatus::MiniRtcConnectionConnected &&
-           entry.first.find("web") != std::string::npos;
+           PrivacySessionPolicy::IsWebController(entry.first);
   });
 }
 
@@ -352,12 +369,20 @@ int SessionDeviceManager::StartScreenCapturer() {
 
 int SessionDeviceManager::StopScreenCapturer() {
   if (screen_capturer_) {
-    LOG_INFO("Stop screen capturer");
+    if (!capture_stop_pending_) LOG_INFO("Stop screen capturer");
+#ifdef _WIN32
+    const auto result = static_cast<ScreenCapturerWin*>(screen_capturer_)->TryStop();
+    capture_stop_pending_ = !result.has_value();
+    if (capture_stop_pending_) return 1;
+    // The task has ended even if the backend reported a cleanup error.
+    if (*result != 0) LOG_WARN("Screen capturer stop failed: {}", *result);
+#else
     const int ret = screen_capturer_->Stop();
     if (ret != 0) {
       LOG_WARN("Screen capturer stop failed: {}", ret);
       return ret;
     }
+#endif
     LOG_INFO("Screen capturer stopped");
   }
   // Discard the final partial window and callback timestamp after stopping the
@@ -389,9 +414,14 @@ unsigned SessionDeviceManager::ReleaseMouseButtonMask(unsigned mask) {
   for (int button = 0; button < 3; ++button) {
     const unsigned bit = 1u << button;
     if (!(service_mouse_buttons_ & mask & bit)) continue;
-    const auto response = SendCrossDeskSecureDesktopMouseInput(
-        service_mouse_x_, service_mouse_y_, 0, (button + 1) * 2, 1000);
-    const auto json = nlohmann::json::parse(response, nullptr, false);
+    const int up = (button + 1) * 2;
+    auto response = SendCrossDeskSecureDesktopMouseInput(0, 0, 0, up, true);
+    auto json = nlohmann::json::parse(response, nullptr, false);
+    if (json.is_object() && json.value("error", "") == "unknown_command") {
+      // Older services only accept a release at an absolute position.
+      response = SendCrossDeskSecureDesktopMouseInput(service_mouse_x_, service_mouse_y_, 0, up, false);
+      json = nlohmann::json::parse(response, nullptr, false);
+    }
     if (json.is_object() && json.value("ok", false)) {
       service_mouse_buttons_ &= ~bit;
     } else {
@@ -406,17 +436,19 @@ unsigned SessionDeviceManager::ReleaseMouseButtonMask(unsigned mask) {
 
 #ifdef _WIN32
 std::string SessionDeviceManager::SendServiceMouseCommand(int x, int y,
-                                                         int wheel, int flag) {
+                                                         int wheel, int flag,
+                                                         bool relative) {
   std::lock_guard lock(service_mouse_mutex_);
-  service_mouse_x_ = x;
-  service_mouse_y_ = y;
+  if (!relative) {
+    service_mouse_x_ = x;
+    service_mouse_y_ = y;
+  }
   const unsigned bit = flag >= 1 && flag <= 6 ? 1u << ((flag - 1) / 2) : 0;
   const unsigned previous_buttons = service_mouse_buttons_;
   // A timeout can follow successful injection. Keep downs for disconnect
   // cleanup even if the reply was lost; only clear a confirmed release.
   if (flag % 2 == 1) service_mouse_buttons_ |= bit;
-  const auto response = SendCrossDeskSecureDesktopMouseInput(x, y, wheel, flag,
-                                                           1000);
+  const auto response = SendCrossDeskSecureDesktopMouseInput(x, y, wheel, flag, relative);
   if (!bit) return response;
   const auto json = nlohmann::json::parse(response, nullptr, false);
   if (!json.is_object()) return response;
@@ -424,7 +456,7 @@ std::string SessionDeviceManager::SendServiceMouseCommand(int x, int y,
     // These pipe failures precede the write. A repeated down must still
     // preserve any earlier press whose release has not been confirmed.
     const auto error = json.value("error", "");
-    if (error == "pipe_unavailable" || error == "pipe_connect_failed")
+    if (error == "pipe_unavailable" || error == "pipe_connect_failed" || error == "unknown_command")
       service_mouse_buttons_ = previous_buttons;
   } else if (json.value("ok", false)) {
     service_mouse_buttons_ &= ~bit;
@@ -530,13 +562,13 @@ int SessionDeviceManager::StartMouseController() {
 }
 
 int SessionDeviceManager::StopMouseController(bool force) {
-  // Retain the native button state across transient cleanup failures. The UI
-  // can keep pumping while the input worker retries, including with no peers.
-  if (!force && owner_.remote_input_.HasPendingReleases()) return 1;
-  // A disconnect has revoked queued input. Finish its running injection and
-  // release callback before destroying the native controller.
-  owner_.remote_input_.WaitIdle();
-  if (!force && owner_.remote_input_.HasPendingReleases()) return 1;
+  // The disconnect's display reset can be waiting on the retiring capture
+  // backend. Keep dispatching UI events until input and button releases drain.
+  if (force) {
+    owner_.remote_input_.WaitIdle();
+  } else if (owner_.remote_input_.HasPendingWork()) {
+    return 1;
+  }
   ReleaseRemoteMouseButtons();
   std::lock_guard lock(mouse_controller_mutex_);
   if (mouse_controller_) {
@@ -551,8 +583,7 @@ int SessionDeviceManager::StopMouseController(bool force) {
 
 int SessionDeviceManager::StartKeyboardCapturer() {
   captured_keyboard_inputs_.Clear();
-  owner_.keyboard_capturer_uses_window_events_ = false;
-#if defined(_WIN32) || defined(__OHOS__)
+#if defined(_WIN32) || defined(__OHOS__) || defined(__APPLE__)
   next_keyboard_capture_retry_ =
       std::chrono::steady_clock::now() + kKeyboardCaptureRetryDelay;
 #endif
@@ -602,6 +633,7 @@ int SessionDeviceManager::StartKeyboardCapturer() {
   } else {
     // The native backend now owns the physical modifier edges. Its queued
     // presses must follow the release of any Shift inferred from window input.
+    owner_.keyboard_capturer_uses_window_events_ = false;
     owner_.keyboard_.ReleaseInferredWindowShift();
     LOG_INFO("Start keyboard capturer with native input");
   }
@@ -752,7 +784,7 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
   // selections before starting capture or allowing an early input return.
   owner_.HandleDisplayResolutionChanges();
 #ifdef _WIN32
-  if (owner_.screen_capturer_is_started_ &&
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_ &&
       cursor_capture_dirty_.load(std::memory_order_relaxed)) {
     if (auto* windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_)) {
       cursor_capture_dirty_.store(false, std::memory_order_relaxed);
@@ -788,7 +820,7 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
         next_capture_start_retry_ = {};
       }
     }
-  } else if (!capture_needed && owner_.screen_capturer_is_started_) {
+  } else if ((!capture_needed || capture_stop_pending_) && owner_.screen_capturer_is_started_) {
     if (StopScreenCapturer() == 0) owner_.privacy_.IdleCaptureStopped();
   }
   if (!capture_needed && !owner_.screen_capturer_is_started_ && screen_capturer_)
@@ -819,19 +851,22 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
     next_touch_probe_ = {};
   } else if (!controllers.empty() && now >= next_touch_probe_) {
     next_touch_probe_ = now + std::chrono::seconds(1);
-    bool available;
+    bool available, wayland_pointer;
     {
       std::lock_guard lock(mouse_controller_mutex_);
       available = mouse_controller_ && mouse_controller_->SupportsNativeTouch();
+      wayland_pointer = mouse_controller_ && mouse_controller_->UsesWaylandPointer();
       if (!available) touch_.Cancel(mouse_controller_);
     }
-    if (native_touch_available_.exchange(available) != available) {
+    const bool touch_changed = native_touch_available_.exchange(available) != available;
+    const bool backend_changed = uses_wayland_pointer_.exchange(wayland_pointer) != wayland_pointer;
+    if (touch_changed || backend_changed) {
       for (const auto& peer : controllers)
         if (owner_.IsAuthorizedController(peer)) owner_.AnnounceHostCapabilities(peer);
     }
   }
 
-  if (owner_.screen_capturer_is_started_ && SyncDisplayInfo()) {
+  if (owner_.screen_capturer_is_started_ && !capture_stop_pending_ && SyncDisplayInfo()) {
 #if defined(_WIN32) || defined(__OHOS__) || defined(__linux__)
     const int active_display = screen_capturer_->GetCurrentMonitorIndex();
     const auto displays = display_info_list();
@@ -851,15 +886,21 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
       !owner_.privacy_.Snapshot().input_blocked) {
     // Keep repeats and releases with the window handler that saw the press.
     const bool can_start_hook = !window_shortcut_in_progress;
-#if defined(_WIN32) || defined(__OHOS__)
+#if defined(_WIN32) || defined(__OHOS__) || defined(__APPLE__)
     if (can_start_hook && owner_.keyboard_capturer_is_started_ &&
         owner_.keyboard_capturer_uses_window_events_ && keyboard_capturer_ &&
-        keyboard_capturer_->ShouldRetryHook() &&
-        std::chrono::steady_clock::now() >= next_keyboard_capture_retry_) {
+        now >= next_keyboard_capture_retry_ && keyboard_capturer_->ShouldRetryHook()) {
+#ifdef __APPLE__
+      // Keep the window backend until its last key-up and a successful install.
+      if (owner_.mac_accessibility_permission_granted_ && !owner_.keyboard_.HasPressedKeys()) {
+        StartKeyboardCapturer();
+      }
+#else
       // A transient installation failure or stalled hook must not leave
       // system shortcuts in the window-event fallback until focus changes.
       StopKeyboardCapturer();
       owner_.keyboard_.ForceReleasePressedKeys();
+#endif
     }
 #endif
     if (can_start_hook && !owner_.keyboard_capturer_is_started_ &&
@@ -873,7 +914,7 @@ void SessionDeviceManager::UpdateInteractions(bool window_shortcut_in_progress) 
         owner_.keyboard_.ForceReleasePressedKeys();
         owner_.keyboard_capturer_uses_window_events_ = true;
         owner_.keyboard_capturer_is_started_ = true;
-#if defined(_WIN32) || defined(__OHOS__)
+#if defined(_WIN32) || defined(__OHOS__) || defined(__APPLE__)
         next_keyboard_capture_retry_ =
             std::chrono::steady_clock::now() + kKeyboardCaptureRetryDelay;
 #endif
@@ -993,6 +1034,7 @@ std::vector<HostDisplay> SessionDeviceManager::host_display_list() const {
 }
 
 void SessionDeviceManager::DestroyDevices() {
+  capture_stop_pending_ = false;
   owner_.screen_capturer_is_started_ = false;
   screen_sharing_power_.SetSharing(false);
   speaker_capture_.Shutdown();
