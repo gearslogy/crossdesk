@@ -50,6 +50,9 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private static final String FIXED_PICTURE = "fixedPicture";
     private static final String RIGHT_CTRL_AS_WIN = "rightCtrlAsWin", ALT_CAPS_AS_ALT_TAB = "altCapsAsAltTab";
     private SharedPreferences preferences;
+    private NetworkBypass networkBypass;
+    private Switch bypassSwitch;
+    private TextView bypassStatus;
     private RecentConnections history;
     private final RecentConnectionPresence recentPresence=new RecentConnectionPresence();
     private LinearLayout recentGrid;
@@ -145,6 +148,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         announcementInbox=new AnnouncementInbox(new java.io.File(getNoBackupFilesDir(),"AnnouncementReads"));
         announcementInbox.sender=(request,id)->{if(signaling!=null&&!signaling.isClosed())signaling.announcementRequest(request,id);else announcementInbox.failed(id);};
         announcementInbox.changed=this::renderAnnouncements;
+        networkBypass=new NetworkBypass(this,this::networkBypassChanged);
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::back);
         home("");
     }
@@ -171,7 +175,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         if(android.os.Build.VERSION.SDK_INT>=30&&android.os.Build.VERSION.SDK_INT<35)getWindow().setDecorFitsSystemWindows(!dark);
         signalBadge=null;identitySummary=null;announcementBadge=null;announcementView=null;announcementRefresh=null;
         settingsUpdateDot=null;aboutUpdateDot=null;settingsUpdateButton=null;aboutUpdateRow=null;aboutUpdateLabel=null;
-        previewSwitch=null;clearPreviewsButton=null;previewCleanupError=null;previewCards.clear();recentGrid=null;
+        previewSwitch=null;bypassSwitch=null;bypassStatus=null;clearPreviewsButton=null;previewCleanupError=null;previewCards.clear();recentGrid=null;
         canvas=new FrameLayout(this);canvas.setBackgroundColor(dark?Color.BLACK:BACKGROUND);
         safeArea=new FrameLayout(this);canvas.addView(safeArea,new FrameLayout.LayoutParams(-1,-1));
         root=ui.pageColumn(dark?0:nextPage.equals("home")?1200:720);
@@ -511,6 +515,10 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         if(!preferences.getBoolean("networkConsent",false)){consent(()->connectOrPrompt(target));return;}connectOrPrompt(target);
     }
     private void connectOrPrompt(String id){
+        if (networkBypass != null && networkBypass.enabled() && !networkBypass.bound()) {
+            toast(networkBypass.status());
+            return;
+        }
         expectedHostKey=history.fingerprint(serverKey(),id);
         String stored;
         try{stored=history.password(serverKey(),id);}catch(Exception error){passwordSheet(id,L10n.tr("已保存密码无法读取，请重新输入"),true);return;}
@@ -752,6 +760,24 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         ui.gap(content, 28);
     }
 
+    private void networkBypassChanged(boolean reconnect) {
+        renderNetworkBypass();
+        if (reconnect && foreground && preferences.getBoolean("networkConsent", false)) {
+            stopSignaling();
+            ensureSignaling();
+        }
+        if (reconnect) verifySignaling();
+    }
+
+    private void renderNetworkBypass() {
+        if (networkBypass == null) return;
+        if (bypassSwitch != null) bypassSwitch.setChecked(networkBypass.enabled());
+        if (bypassStatus != null) {
+            bypassStatus.setText(networkBypass.status());
+            bypassStatus.setTextColor(networkBypass.bound() ? GREEN : SECONDARY);
+        }
+    }
+
     private void settings(){
         LinearLayout content=formPage("settings",L10n.tr("设置"),()->home(""));
         showProfileSelector(content, null);
@@ -764,6 +790,25 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         autoLandscape.setOnCheckedChangeListener((button, checked) -> preferences.edit().putBoolean("autoLandscape", checked).apply());
         directionRow.addView(autoLandscape);
         direction.addView(directionRow);
+        ui.gap(content, 28);
+        LinearLayout directNetwork = section(content, L10n.tr("网络连接"), MobileUi.SETTINGS_CARD_RADIUS);
+        LinearLayout bypassRow = row();
+        bypassRow.setPadding(dp(16), dp(10), dp(16), dp(10));
+        bypassRow.addView(text(L10n.tr("不经过系统代理"), 16, false), new LinearLayout.LayoutParams(0, -2, 1));
+        bypassSwitch = new Switch(this);
+        bypassSwitch.setContentDescription(L10n.tr("不经过系统代理"));
+        bypassSwitch.setChecked(networkBypass.enabled());
+        bypassSwitch.setOnCheckedChangeListener((button, checked) -> {
+            networkBypass.setEnabled(checked);
+            renderNetworkBypass();
+        });
+        bypassRow.addView(bypassSwitch);
+        directNetwork.addView(bypassRow);
+        bypassStatus = text(networkBypass.status(), 12, false);
+        bypassStatus.setPadding(dp(16), 0, dp(16), dp(12));
+        directNetwork.addView(bypassStatus);
+        renderNetworkBypass();
+        footer(content, L10n.tr("安卓绕过 Clash/VPN 说明"));
         ui.gap(content, 28);
         LinearLayout hardwareKeys = section(content, L10n.tr("实体按键替代"), MobileUi.SETTINGS_CARD_RADIUS);
         hardwareKeySwitch(hardwareKeys, L10n.tr("右 Ctrl → 远端 Win"), RIGHT_CTRL_AS_WIN, physicalKeyboard::setRightCtrlAsWin);
@@ -904,8 +949,8 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     View updateDot(){View dot=new View(this);dot.setBackground(ui.background(RED,4));dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);return dot;}
     boolean hasNetworkConsent(){return preferences.getBoolean("networkConsent",false);}
     void checkAppUpdates(){
-        if(hasNetworkConsent())appUpdates.checkNow();
-        else consent(appUpdates::checkNow);
+        if(hasNetworkConsent()&&(networkBypass==null||!networkBypass.enabled()||networkBypass.bound()))appUpdates.checkNow();
+        else if(!hasNetworkConsent())consent(appUpdates::checkNow);
     }
     private void renderAppUpdates(){
         boolean available=appUpdates.updateAvailable();
@@ -1041,6 +1086,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     }
     private void ensureSignaling(){
         if(!foreground||!preferences.getBoolean("networkConsent",false))return;
+        if(networkBypass!=null&&networkBypass.enabled()&&!networkBypass.bound())return;
         if(signaling!=null&&!signaling.isClosed()&&signalingServer.equals(serverKey()))return;
         if(!announcementServer.equals(serverKey())){announcementInbox.reset();announcementServer=serverKey();}
         stopSignaling();signalState=0;signalError="";signalingServer=serverKey();
@@ -1378,7 +1424,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         super.onPictureInPictureUiStateChanged(state);
         if(android.os.Build.VERSION.SDK_INT>=35&&state.isTransitioningToPip())setPictureInPictureUi(true);
     }
-    @Override protected void onResume(){super.onResume();resumed=true;verifySignaling();privacyChanged();if(!isInPictureInPictureMode())enteredPictureInPicture=false;setPictureInPictureUi(isInPictureInPictureMode());updatePictureInPicture();if(ready&&!canUsePictureInPicture())prepareBackgroundSession(true);if(backgroundSession!=null)requestBackgroundNotifications();}
+    @Override protected void onResume(){super.onResume();resumed=true;if(networkBypass!=null)networkBypass.refresh();verifySignaling();privacyChanged();if(!isInPictureInPictureMode())enteredPictureInPicture=false;setPictureInPictureUi(isInPictureInPictureMode());updatePictureInPicture();if(ready&&!canUsePictureInPicture())prepareBackgroundSession(true);if(backgroundSession!=null)requestBackgroundNotifications();}
     // onStart marks a new visit; focus/resume callbacks must not reopen a refused notice.
     @Override protected void onPause(){resumed=false;releaseKeys();if(controls!=null)controls.cancelMouseInput();if(video!=null)video.releaseMouse();super.onPause();}
     @Override protected void onStart(){super.onStart();foreground=true;restoreBackgroundSession();appUpdates.setEnabled(preferences.getBoolean("networkConsent",false));if(!preferences.getBoolean("networkConsent",false))consent(this::renderSignaling);ensureSignaling();showConnectionMessage();}
@@ -1398,6 +1444,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         super.onStop();}
     @Override protected void onDestroy(){
         releaseKeys();
+        if(networkBypass!=null)networkBypass.close();
         getSystemService(InputManager.class).unregisterInputDeviceListener(inputDevices);
         getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(signalingNetwork);dismissPrivacyUnlockDialog();mainHandler.removeCallbacks(documentTimeout);documentSession=null;documentToSave=null;appUpdates.setEnabled(false);pageHost.finish();resetRemoteVersionCheck();cancelVideoSettingsTimeout();cancelDisplayResolutionTimeout();previews.removeListener(previewChanged);if(privacyDialog!=null)privacyDialog.dismiss();if(previewDialog!=null)previewDialog.dismiss();announcementInbox.close();if(disconnectDialog!=null)disconnectDialog.dismiss();if(passwordDialog!=null)passwordDialog.dismiss();if(progressDialog!=null)progressDialog.dismiss();
         if(connectionDialog!=null)connectionDialog.dismiss();

@@ -8,6 +8,11 @@ final class LocalizationKeys {
     static final Map<String, Integer> IDS = new HashMap<>();
     static {
         IDS.put("实体按键替代", R.string.text_6d6d42a095b85441);
+        IDS.put("网络连接", R.string.text_c6c6c1a78bfed552);
+        IDS.put("不经过系统代理", R.string.text_529f94cd7909be91);
+        IDS.put("安卓绕过 Clash/VPN 说明", R.string.text_bdb911b0854de40e);
+        IDS.put("物理网络直连已启用", R.string.text_8dc1acd9bd0bd45c);
+        IDS.put("等待可用的 Wi-Fi 或蜂窝网络", R.string.text_6e32bac5584a6be8);
         IDS.put("右 Ctrl → 远端 Win", R.string.text_176b1211c8266faa);
         IDS.put("Alt+Caps Lock → 远端 Alt+Tab", R.string.text_24e36f654faffb9c);
         IDS.put("仅在前台远控时替代应用收到的实体按键，不拦截系统保留键。本机 Caps Lock 状态仍可能改变。", R.string.text_b0fe210aea1da5ec);

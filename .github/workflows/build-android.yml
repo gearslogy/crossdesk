@@ -3,6 +3,11 @@ name: Build Android
 on:
   workflow_dispatch:
     inputs:
+      run_instrumented_tests:
+        description: "Run instrumentation tests on an arm64 Android emulator."
+        required: false
+        type: boolean
+        default: false
       patch:
         description: "Optional patch number, matching the main build workflow."
         required: false
@@ -10,6 +15,10 @@ on:
         default: "0"
   workflow_call:
     inputs:
+      run_instrumented_tests:
+        required: false
+        type: boolean
+        default: false
       source_tag:
         description: "Existing source tag for a standalone Android release."
         required: false
@@ -217,7 +226,18 @@ jobs:
           ./gradlew --no-daemon --stacktrace \
             -PcrossdeskVersionName="${ANDROID_VERSION_NAME}" \
             -PcrossdeskVersionCode="${ANDROID_VERSION_CODE}" \
-            :app:assembleDebug :app:assembleRelease
+            :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
+
+      - name: Run instrumentation tests on arm64 Android
+        if: inputs.run_instrumented_tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: arm64-v8a
+          target: default
+          disk-size: 4096M
+          disable-animations: true
+          script: cd apps/android && ./gradlew --no-daemon --stacktrace -PcrossdeskVersionName="${ANDROID_VERSION_NAME}" -PcrossdeskVersionCode="${ANDROID_VERSION_CODE}" :app:connectedDebugAndroidTest
 
       - name: Save legacy native dependencies
         if: steps.native-cache-key.outputs.incremental != 'true' && steps.native-cache.outputs.cache-hit != 'true'
